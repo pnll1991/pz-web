@@ -60,3 +60,46 @@ jobs:
         run: node --test $(ls tests/node/*.test.mjs | grep -v pzbullet.test.mjs)
       - name: Sintaxis de los módulos del runtime y del dev server
         run: for f in port/runtime/*.mjs port/web/*.mjs dev-server/*.mjs; do [ -f "$f" ] && node --check "$f"; done
+
+  python-y-bridge:
+    name: Pruebas Python y Bridge Java
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: python3 -m unittest discover -s tests/python
+        run: python3 -m unittest discover -s tests/python -v
+      - name: Compilación sintética de tools/mp-bridge/Bridge.java
+        run: |
+          tmp="$(mktemp -d)"
+          mkdir -p "$tmp/stub/zombie/core/raknet" "$tmp/out"
+          cat > "$tmp/stub/zombie/core/raknet/RakNetPeerInterface.java" <<'EOF'
+          package zombie.core.raknet;
+          import java.nio.ByteBuffer;
+          public class RakNetPeerInterface {
+              public static void init() {}
+              public void Init(boolean server) {}
+              public void SetMaximumIncomingConnections(int max) {}
+              public void SetClientPort(int port) {}
+              public void SetOccasionalPing(boolean v) {}
+              public int Startup(int maxConns) { return 0; }
+              public void Shutdown() {}
+              public int Connect(String ip, int port, String pw, boolean steam) { return 0; }
+              public int SendRaw(ByteBuffer buf, int prio, int rel, byte ch, long guid, boolean bc) { return 0; }
+              public void disconnect(long guid, String reason) {}
+              public boolean Receive(ByteBuffer buf) { return false; }
+              public long getGuidOfPacket() { return 0L; }
+              public String getIPFromGUID(long guid) { return "127.0.0.1"; }
+              public int GetAveragePing(long guid) { return 0; }
+              public int GetLastPing(long guid) { return 0; }
+              public int GetLowestPing(long guid) { return 0; }
+              public int GetMTUSize(long guid) { return 1400; }
+              public byte GetConnectionType(long guid) { return 1; }
+          }
+          EOF
+          javac --release 21 -d "$tmp/out" "$tmp/stub/zombie/core/raknet/RakNetPeerInterface.java" tools/mp-bridge/Bridge.java
+          rm -rf "$tmp"

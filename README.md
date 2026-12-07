@@ -97,4 +97,4 @@ Reportes locales: `port/target/build-report.json`, `port/target/teavm-diagnostic
 
 ## Reglas de colaboración
 
-Leer [AGENTS.md](AGENTS.md) y [AGENT_LEARNINGS.md](AGENT_LEARNINGS.md). No publicar ni agregar archivos del juego, fuentes derivadas, SDKs privados, resultados de builds o capturas privadas. El único remoto es el repositorio privado `pnll1991/pz-web`; todo cambio entra por PR a `dev` ([docs/procesos/ramas-y-prs.md](docs/procesos/ramas-y-prs.md)).
+Leer [AGENTS.md](AGENTS.md) y [AGENT_LEARNINGS.md](AGENT_LEARNINGS.md). No publicar ni agregar archivos del juego, fuentes derivadas, SDKs privados, resultados de builds o capturas privadas. El repositorio remoto `pnll1991/pz-web` es público (extremar el cuidado de no subir material propietario ni secretos); todo cambio entra por PR ([docs/procesos/ramas-y-prs.md](docs/procesos/ramas-y-prs.md)).
