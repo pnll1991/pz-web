@@ -5,7 +5,6 @@
 // Compiled against the pinned game jar on the classpath; nothing from the game is copied into the repository.
 import zombie.core.raknet.RakNetPeerInterface;
 import java.io.*;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,10 +12,28 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class Bridge {
     static final int C_CONNECT = 1, C_SEND = 2, C_DISCONNECT = 3, C_SHUTDOWN = 4;
     static final int B_PACKET = 0x81, B_CONNECT_RESULT = 0x82, B_STATS = 0x83;
+    static final int MAX_FRAME_BYTES = 8_388_608;
+    static final String ALLOWED_HOST = "127.0.0.1";
+    static final int ALLOWED_PORT = resolveAllowedPort();
     static final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(System.out, 1 << 16));
     static RakNetPeerInterface peer;
     static volatile boolean running = true;
     static final ConcurrentHashMap<Long, Boolean> guids = new ConcurrentHashMap<>();
+
+    static int resolveAllowedPort() {
+        String raw = System.getenv("PZ_MP_PORT");
+        if (raw == null || raw.trim().isEmpty()) return 16261;
+        int port;
+        try {
+            port = Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("bridge: invalid PZ_MP_PORT=" + raw, e);
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("bridge: out-of-range PZ_MP_PORT=" + port);
+        }
+        return port;
+    }
 
     static synchronized void emit(int type, byte[] body, int off, int len) throws IOException {
         out.writeInt(1 + len); out.writeByte(type); out.write(body, off, len); out.flush();
@@ -39,6 +56,9 @@ public final class Bridge {
         try {
             while (true) {
                 int len = in.readInt();
+                if (len < 1 || len > MAX_FRAME_BYTES) {
+                    throw new IOException("bridge: invalid frame length " + len);
+                }
                 byte[] f = new byte[len]; in.readFully(f);
                 if (!handle(f)) break;
             }
@@ -52,23 +72,32 @@ public final class Bridge {
         ByteBuffer b = ByteBuffer.wrap(f); b.position(1);
         switch (f[0] & 0xff) {
             case C_CONNECT -> {
-                int port = b.getShort() & 0xffff;
-                byte[] h = new byte[b.get() & 0xff]; b.get(h);
+                if (b.remaining() < 3) throw new IOException("bridge: truncated connect frame");
+                int requestedPort = b.getShort() & 0xffff;
+                int hostLen = b.get() & 0xff;
+                if (b.remaining() < hostLen) throw new IOException("bridge: truncated connect host");
+                byte[] h = new byte[hostLen]; b.get(h);
                 byte[] pw = new byte[b.remaining()]; b.get(pw);
-                String host = new String(h, StandardCharsets.UTF_8);
-                InetAddress a = InetAddress.getByName(host);
-                if (!a.isLoopbackAddress()) throw new IOException("bridge: only loopback targets are allowed, got " + host);
-                int r = peer.Connect(a.getHostAddress(), port, new String(pw, StandardCharsets.UTF_8), false);
+                String requestedHost = new String(h, StandardCharsets.UTF_8).trim();
+                if ((!ALLOWED_HOST.equals(requestedHost) && !"localhost".equalsIgnoreCase(requestedHost))
+                        || requestedPort != ALLOWED_PORT) {
+                    throw new IOException(
+                            "bridge: UDP target locked to " + ALLOWED_HOST + ":" + ALLOWED_PORT
+                            + ", rejected " + requestedHost + ":" + requestedPort);
+                }
+                int r = peer.Connect(ALLOWED_HOST, ALLOWED_PORT, new String(pw, StandardCharsets.UTF_8), false);
                 byte[] o = ByteBuffer.allocate(4).putInt(r).array();
                 emit(B_CONNECT_RESULT, o, 0, 4);
             }
             case C_SEND -> {
+                if (b.remaining() < 12) throw new IOException("bridge: truncated send frame");
                 int prio = b.get() & 0xff, rel = b.get() & 0xff, ch = b.get(), bc = b.get();
                 long guid = b.getLong();
                 ByteBuffer data = ByteBuffer.allocateDirect(b.remaining()); data.put(b); data.flip();
                 peer.SendRaw(data, prio, rel, (byte) ch, guid, bc != 0);
             }
             case C_DISCONNECT -> {
+                if (b.remaining() < 8) throw new IOException("bridge: truncated disconnect frame");
                 long guid = b.getLong();
                 byte[] r = new byte[b.remaining()]; b.get(r);
                 peer.disconnect(guid, new String(r, StandardCharsets.UTF_8));

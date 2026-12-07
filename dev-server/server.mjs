@@ -37,6 +37,7 @@ const headers = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cross-Origin-Resource-Policy': 'same-origin',
+  'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-cache',
 };
@@ -316,7 +317,7 @@ export async function createDevServer({ webRoot = path.join(root, 'port/target/w
         const name = new URL(req.url, `http://${authority}`).searchParams.get('name');
         const found = await resources.lookup(name);
         res.writeHead(200, { ...headers, 'Content-Type':'application/json' });
-        res.end(req.method === 'HEAD' ? undefined : JSON.stringify(found.map(url => `http://${authority}${url}`))); return;
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify(found.map(url => `${scheme}://${authority}${url}`))); return;
       }
       if (pathname.startsWith('/classpath/resource/')) {
         const match = /^\/classpath\/resource\/(\d+)\/(.+)$/.exec(pathname);

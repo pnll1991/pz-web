@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const MAX_WS_SESSIONS = Math.max(1, Number.parseInt(process.env.PZWEB_MAX_WS_SESSIONS || '8', 10) || 8);
 
 export function encodeFrame(payload, opcode = 0x2) {
   const n = payload.length;
@@ -17,9 +18,17 @@ export function encodeFrame(payload, opcode = 0x2) {
   return Buffer.concat([head, payload]);
 }
 
+export function encodeCloseFrame(code = 1000, reason = '') {
+  const reasonBytes = Buffer.from(String(reason), 'utf8');
+  const payload = Buffer.alloc(2 + reasonBytes.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBytes.copy(payload, 2);
+  return encodeFrame(payload, 0x8);
+}
+
 // Incremental decoder for client->server frames (always masked). Calls onMessage(opcode, Buffer).
 export function createDecoder(onMessage, maxBytes = 8 << 20) {
-  let buf = Buffer.alloc(0), parts = [], partsOp = 0;
+  let buf = Buffer.alloc(0), parts = [], partsOp = 0, totalFragmentBytes = 0;
   return chunk => {
     buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
     for (;;) {
@@ -30,20 +39,42 @@ export function createDecoder(onMessage, maxBytes = 8 << 20) {
       else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
       if (!masked) throw new Error('unmasked client frame');
       if (len > maxBytes) throw new Error('frame too large');
+      if (op < 0x8) {
+        const nextTotal = (op === 0 ? totalFragmentBytes : 0) + len;
+        if (nextTotal > maxBytes) throw new Error('fragmented message too large');
+      }
       if (buf.length < off + 4 + len) return;
       const mask = buf.subarray(off, off + 4), data = Buffer.from(buf.subarray(off + 4, off + 4 + len));
       for (let i = 0; i < len; i++) data[i] ^= mask[i & 3];
       buf = buf.subarray(off + 4 + len);
       if (op >= 0x8) { onMessage(op, data); continue; }
-      if (op !== 0) { parts = []; partsOp = op; }
+      if (op !== 0) {
+        if (parts.length > 0) throw new Error('interleaved data frame during fragmentation');
+        parts = []; partsOp = op; totalFragmentBytes = 0;
+      } else if (parts.length === 0) {
+        throw new Error('unexpected continuation frame');
+      }
+      totalFragmentBytes += data.length;
+      if (totalFragmentBytes > maxBytes) throw new Error('fragmented message too large');
       parts.push(data);
-      if (fin) { const whole = parts.length === 1 ? parts[0] : Buffer.concat(parts); parts = []; onMessage(partsOp, whole); }
+      if (fin) {
+        const whole = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+        const doneOp = partsOp;
+        parts = []; partsOp = 0; totalFragmentBytes = 0;
+        onMessage(doneOp, whole);
+      }
     }
   };
 }
 
 // Attach to an http.Server. Only loopback peers and loopback Origins are accepted.
-export function attachBridge(server, { command = path.join(ROOT, 'scripts/mp-bridge.sh'), args = ['run'], log = () => {}, gate = null } = {}) {
+export function attachBridge(server, {
+  command = path.join(ROOT, 'scripts/mp-bridge.sh'),
+  args = ['run'],
+  log = () => {},
+  gate = null,
+  maxSessions = MAX_WS_SESSIONS,
+} = {}) {
   const sessions = new Set();
   server.on('upgrade', (req, socket) => {
     const url = new URL(req.url, 'http://x');
@@ -61,6 +92,11 @@ export function attachBridge(server, { command = path.join(ROOT, 'scripts/mp-bri
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
       `Sec-WebSocket-Accept: ${createHash('sha1').update(key + GUID).digest('base64')}\r\n\r\n`);
     socket.setNoDelay(true);
+    if (sessions.size >= maxSessions) {
+      log(`ws refused maxSessions (${sessions.size}/${maxSessions})`);
+      try { socket.end(encodeCloseFrame(1013, 'too many bridge sessions')); } catch {}
+      return;
+    }
     const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const id = sessions.size + 1; sessions.add(child);
     log(`ws session start pid=${child.pid}`);

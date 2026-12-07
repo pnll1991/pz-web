@@ -22,7 +22,13 @@ export function createPublicGate({ key = process.env.PZWEB_PUBLIC_KEY || '', ign
     if (ignoreCookie) return false;
     for (const part of String(req.headers.cookie || '').split(';')) {
       const i = part.indexOf('=');
-      if (i > 0 && part.slice(0, i).trim() === COOKIE) return sameKey(decodeURIComponent(part.slice(i + 1).trim()));
+      if (i > 0 && part.slice(0, i).trim() === COOKIE) {
+        try {
+          if (sameKey(decodeURIComponent(part.slice(i + 1).trim()))) return true;
+        } catch {
+          // Ignore malformed percent-encoding instead of throwing URIError (HTTP 500).
+        }
+      }
     }
     return false;
   };
@@ -30,13 +36,18 @@ export function createPublicGate({ key = process.env.PZWEB_PUBLIC_KEY || '', ign
   // Our own code and the page chrome carry nothing private, and the browser fetches them with no way to add the key
   // (module imports, favicon): public. The game's files (wasm, packs, media) and the pages themselves stay behind the key.
   const PUBLIC_STATIC = /^\/(favicon\.ico|style\.css|boot\.wasm-runtime\.js|support\.js|keyshim\.js|[A-Za-z0-9_.-]+\.mjs|runtime\/[A-Za-z0-9_.-]+\.mjs|vendor\/.+\.m?js)$/;
+  const isHtmlNavigation = (req, url) =>
+    req.method === 'GET' &&
+    (url.pathname === '/' ||
+      /\.html?$/i.test(url.pathname) ||
+      req.headers['sec-fetch-dest'] === 'document' ||
+      /\btext\/html\b/i.test(String(req.headers.accept || '')));
   const keyInQuery = url => sameKey(url.searchParams.get('k'));
   const cookieHeader = () => `${COOKIE}=${encodeURIComponent(key)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
 
   /**
    * HTTP gate. Returns false when the request may continue (local, a public static file, or public with a valid credential);
-   * true when this function already answered (403). The credential is the cookie OR ?k=<key> (a fallback for browsers that
-   * refuse cookies); a valid ?k= also sets the cookie, on whatever page it arrives, and the request is served as usual.
+   * true when this function already answered (403, or 302 stripping ?k= on HTML GET navigations).
    */
   function handle(req, res, headers) {
     if (!isPublic(req)) return false;
@@ -47,6 +58,19 @@ export function createPublicGate({ key = process.env.PZWEB_PUBLIC_KEY || '', ign
     try { url = new URL(req.url, `https://${req.headers.host}`); } catch { return deny('Forbidden'); }
     if (url.searchParams.has('k')) {
       if (!keyInQuery(url)) return deny('Forbidden');
+      if (!ignoreCookie && isHtmlNavigation(req, url)) {
+        url.searchParams.delete('k');
+        const cleanLocation = url.pathname + url.search;
+        res.writeHead(302, {
+          ...headers,
+          'Cache-Control': 'no-store',
+          'Content-Length': 0,
+          Location: cleanLocation,
+          'Set-Cookie': cookieHeader(),
+        });
+        res.end();
+        return true;
+      }
       if (!cookieValid(req)) res.setHeader('Set-Cookie', cookieHeader());
       return false;
     }

@@ -57,13 +57,13 @@ test('other paths are untouched and the target does not redirect (no loop)', asy
   assert.equal((await request('/sub/')).status, 404);
 });
 
-test('public requests: no key → 403 (never a redirect); right key or cookie → redirect keeping the query', async () => {
+test('public requests: no key → 403 (never a redirect); right key strips k via 302 cookie redirect; cookie → redirect keeping clean query', async () => {
   for (const p of ['/', '/index.html', `/?k=wrong-key-0123456789abcdef`]) {
     const r = await request(p, tunnel());
     assert.equal(r.status, 403, p); assert.equal(r.headers.location, undefined, p);
   }
-  const withKey = await request(`/?k=${KEY}`, tunnel());
-  assert.equal(withKey.status, 302); assert.equal(withKey.headers.location, `/play.html?k=${KEY}`);
+  const withKey = await request(`/?tos=1&k=${KEY}`, tunnel());
+  assert.equal(withKey.status, 302); assert.equal(withKey.headers.location, '/?tos=1');
   assert.match(withKey.headers['set-cookie'][0], new RegExp(`^${COOKIE}=`));
   const withCookie = await request('/?tos=1', tunnel({ Cookie: `${COOKIE}=${KEY}` }));
   assert.equal(withCookie.status, 302); assert.equal(withCookie.headers.location, '/play.html?tos=1');
